@@ -1,19 +1,13 @@
-# Stage 01 – Ingestion (EPUB/PDF, no OCR)
+# Document ingestion
 
-Purpose
-- Load EPUB and PDF and return a clean text representation per logical unit (chapter or document).
-- No OCR in this stage (scanned PDFs are out-of-scope for now).
+The parsers extract text without opening a Qt window. The reader uses these results to build selectable sections.
 
-Key choices
-- EPUB: EbookLib (+ BeautifulSoup) – parse spine/TOC, clean HTML to text.
-- PDF: PyMuPDF (fitz) primary – fast, page text and outline; fallback later to pdfminer if needed.
+| Function | Result |
+| --- | --- |
+| [`parse_epub(path)`](epub_parser.py) | A list of nonempty chapters in reading order. Titles come from the table of contents or the document itself. |
+| [`parse_pdf(path)`](pdf_parser.py) | One `Chapter` containing the extracted text and a zero-based page range. Use `page_limit` to read a prefix or `auto_header_footer=True` to detect repeated margins. |
+| [`parse_docx(path)`](docx_parser.py) | A list of text sections built from Word paragraphs. Tables and images are omitted. |
 
-Deliverables
-- parse_epub(path) → list[Chapter]
-- parse_pdf(path, prefer="pymupdf") → list[Chapter]
-- Basic text cleaners (ligatures, de-hyphenation, whitespace)
+[`basic_clean`](cleaners.py) normalizes whitespace, ligatures, and hyphenated line breaks. [EPUB chunking](epub_chunking.py) estimates reading times and splits long chapters into shorter sections. PDF extraction requires a text layer and does not perform OCR.
 
-Notes
-- Imports of heavy libs are inside functions; modules import even if deps not installed.
-- Chapter detection for PDFs via outline will be added later; for now, at least a single Chapter.
-- OCR, advanced header/footer removal, and footnotes come in a later stage.
+From the repository root, run `python -m tools.sample_epub` to generate and parse a temporary two-chapter book.

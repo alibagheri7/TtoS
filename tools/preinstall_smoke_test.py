@@ -1,11 +1,11 @@
 from __future__ import annotations
-import sys
+
 import shutil
 import subprocess
+import sys
 from pathlib import Path
-import json
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 APP_DIST = DIST / "TtoS"
 DL_CANDIDATES = [
@@ -41,7 +41,15 @@ def run_downloader() -> None:
     dl = next((p for p in DL_CANDIDATES if p.exists()), None)
     if not dl:
         fail(f"Missing downloader. Tried: {', '.join(map(str, DL_CANDIDATES))}. Build it first.")
-    cmd = [str(dl), "--app-dir", str(APP_DIR), "--models-dir", str(MODELS_DIR), "--piper-voices", "2"]
+    cmd = [
+        str(dl),
+        "--app-dir",
+        str(APP_DIR),
+        "--models-dir",
+        str(MODELS_DIR),
+        "--piper-voices",
+        "2",
+    ]
     info(f"Running downloader: {' '.join(cmd)}")
     proc = subprocess.run(cmd, capture_output=True, text=True)
     print(proc.stdout)
@@ -58,7 +66,7 @@ def check_kokoro_models() -> list[str]:
     errs: list[str] = []
     mroot = MODELS_DIR / "kokoro"
     voices_bin = mroot / "voices-v1.0.bin"
-    onnx_dir = mroot / "82M-latest" / "onnx"
+    onnx_dir = mroot / "82M-v1.0" / "onnx"
     if not voices_bin.exists():
         errs.append(f"Kokoro voices pack missing: {voices_bin}")
     if not (onnx_dir / "model.onnx").exists():
@@ -74,9 +82,13 @@ def check_kokoro_package_data() -> list[str]:
         return errs
     # Check for essential Python files instead of tokenizer.json (which may not exist)
     if not (pkg_dir / "tokenizer.py").exists():
-        errs.append("kokoro_onnx package data missing (tokenizer.py not found). Update PyInstaller spec to collect kokoro_onnx data.")
+        errs.append(
+            "kokoro_onnx package data missing (tokenizer.py not found). Update PyInstaller spec to collect kokoro_onnx data."
+        )
     if not (pkg_dir / "__init__.py").exists():
-        errs.append("kokoro_onnx package data missing (__init__.py not found). Update PyInstaller spec to collect kokoro_onnx data.")
+        errs.append(
+            "kokoro_onnx package data missing (__init__.py not found). Update PyInstaller spec to collect kokoro_onnx data."
+        )
     return errs
 
 
@@ -91,7 +103,9 @@ def check_piper() -> list[str]:
     else:
         any_models = any(p.suffix.lower() == ".onnx" for p in fa_dir.rglob("*.onnx"))
         if not any_models:
-            errs.append(f"Piper Persian voices not found in {fa_dir} (folder empty). Downloader may need explicit repo.")
+            errs.append(
+                f"Piper Persian voices not found in {fa_dir} (folder empty). Downloader may need explicit repo."
+            )
     return errs
 
 
@@ -129,4 +143,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

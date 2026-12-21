@@ -1,9 +1,12 @@
 from __future__ import annotations
+
 from pathlib import Path
+
 import onnxruntime as ort
 
+
 def find_model() -> Path:
-    root = Path(__file__).resolve().parents[2] / "models" / "kokoro"
+    root = Path(__file__).resolve().parents[1] / "models" / "kokoro"
     cands = [
         root / "82M-v1.0" / "onnx" / "model.onnx",
         root / "82M-latest" / "onnx" / "model.onnx",
@@ -14,7 +17,8 @@ def find_model() -> Path:
             return p
     raise FileNotFoundError("No kokoro ONNX model found under models/kokoro/**/onnx/")
 
-def main():
+
+def main() -> None:
     m = find_model()
     print("Model:", m)
     sess = ort.InferenceSession(str(m), providers=["CPUExecutionProvider"])  # type: ignore
@@ -25,6 +29,6 @@ def main():
     for o in sess.get_outputs():
         print(" -", o.name, o.type, o.shape)
 
+
 if __name__ == "__main__":
     main()
-

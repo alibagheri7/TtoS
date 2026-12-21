@@ -1,32 +1,18 @@
-import os
-
-import pytest
-from PySide6.QtWidgets import QApplication
-
 from ttos.ingestion.epub_chunking import (
     BookChunkingOverrides,
     ChunkingConfig,
     analyze_book,
 )
 from ttos.ingestion.models import Chapter
-from ttos.ui.epub_chunk_dialog import EpubChunkDialog, _ChapterTableModel
-
-
-@pytest.fixture(scope="session")
-def qt_app():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    yield app
+from ttos.ui.dialogs.epub_chunk_dialog import EpubChunkDialog, _ChapterTableModel
 
 
 def _make_chapter(text: str, idx: int, title: str | None = None) -> Chapter:
-    return Chapter(title=title or f"Chapter {idx+1}", text=text, index=idx)
+    return Chapter(title=title or f"Chapter {idx + 1}", text=text, index=idx)
 
 
 def test_dialog_applies_manual_override(qt_app):
-    sentences = ["Sentence one." , "Sentence two." , "Sentence three." , "Sentence four." ]
+    sentences = ["Sentence one.", "Sentence two.", "Sentence three.", "Sentence four."]
     chapters = [_make_chapter(" ".join(sentences), idx=0)]
     cfg = ChunkingConfig(target_words_per_chunk=60)
     analyses = analyze_book(chapters, config=cfg)
@@ -59,7 +45,7 @@ def test_dialog_applies_manual_override(qt_app):
 
 
 def test_dialog_skip_sets_flag(qt_app):
-    sentences = ["Short sentence one." , "Short sentence two." ]
+    sentences = ["Short sentence one.", "Short sentence two."]
     chapters = [_make_chapter(" ".join(sentences), idx=0)]
     cfg = ChunkingConfig(target_words_per_chunk=40)
     analyses = analyze_book(chapters, config=cfg)
@@ -79,4 +65,3 @@ def test_dialog_skip_sets_flag(qt_app):
     finally:
         dialog.done(0)
         dialog.deleteLater()
-

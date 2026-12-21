@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from .pdf_utils import get_app_root
+
+def get_app_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
 
 
 def get_models_path() -> Path:
@@ -12,7 +16,6 @@ def get_models_path() -> Path:
     Prefer the real application root (where models typically ship) but fall back to
     the PyInstaller extraction directory when necessary.
     """
-    # Start with the application root detected by pdf_utils.get_app_root()
     app_root = get_app_root()
     candidates = [app_root]
 
@@ -28,4 +31,3 @@ def get_models_path() -> Path:
 
     # As a final fallback, assume models should live beside the detected app root
     return Path(candidates[0]) / "models"
-

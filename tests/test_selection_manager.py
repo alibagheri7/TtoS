@@ -21,10 +21,13 @@ class TestSelectionManager(unittest.TestCase):
         self.assertEqual(p2, 2)
         m.update_selection_from_text(2, "5-6")
         data = m.get_all_parts_for_persistence()
-        self.assertEqual(data, [
-            {"raw_text": "1-3", "pages": [1, 2, 3]},
-            {"raw_text": "5-6", "pages": [5, 6]},
-        ])
+        self.assertEqual(
+            data,
+            [
+                {"raw_text": "1-3", "pages": [1, 2, 3]},
+                {"raw_text": "5-6", "pages": [5, 6]},
+            ],
+        )
         # Remove current (part 2) and ensure renumbering
         m.remove_part()
         self.assertEqual(m.get_current_part_num(), 1)
@@ -32,12 +35,19 @@ class TestSelectionManager(unittest.TestCase):
 
     def test_unknown_total_pages_behavior(self):
         m = PageSelectionManager()
-        # No total pages set; should only clamp lower bound
-        m.update_selection_from_text(1, "0, -5, 1-3, 2000000")
-        # Negative and 0 drop to 1; duplicates collapse; no upper bound without total_pages
-        self.assertTrue(1 in m.get_current_pages())
-        self.assertTrue(2 in m.get_current_pages())
-        self.assertTrue(3 in m.get_current_pages())
+        m.update_selection_from_text(1, "0, -5, 2-3, 2000000")
+        self.assertEqual(m.get_current_pages(), {2, 3, 2000000})
+
+    def test_large_ranges_only_expand_pages_in_the_document(self):
+        m = PageSelectionManager()
+        m.set_total_pages(5)
+        huge = 10**30
+        m.update_selection_from_text(1, f"4-{huge},{huge}-6,0,invalid")
+        self.assertEqual(m.get_current_pages(), {4, 5})
+        m.update_selection_from_text(1, f"{huge}-3")
+        self.assertEqual(m.get_current_pages(), {3, 4, 5})
+        self.assertEqual(m.add_range(2, huge), "2-5")
+        self.assertEqual(m.add_range(huge, 1), "1-5")
 
     def test_known_total_pages_drops_out_of_range(self):
         m = PageSelectionManager()
@@ -48,4 +58,3 @@ class TestSelectionManager(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

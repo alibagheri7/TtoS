@@ -2,19 +2,21 @@
 Convert a PNG into a multi-size ICO file for Windows.
 
 Usage:
-  python -m ttos.dev.make_ico input.png output.ico
+  python -m tools.make_ico input.png output.ico
 
 Requires Pillow. If Pillow isn't installed, install it with:
   pip install pillow
 """
+
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
-        print("Usage: python -m ttos.dev.make_ico input.png output.ico")
+        print("Usage: python -m tools.make_ico input.png output.ico")
         return 2
     src = Path(argv[1])
     dst = Path(argv[2])
@@ -43,4 +45,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
-

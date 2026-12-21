@@ -2,25 +2,11 @@ import os
 import tempfile
 import unittest
 
-try:
-    from ebooklib import epub  # type: ignore
-    HAS_EBOOKLIB = True
-except Exception:  # pragma: no cover - dependency missing in CI
-    HAS_EBOOKLIB = False
-
-try:
-    from bs4 import BeautifulSoup  # type: ignore
-    _ = BeautifulSoup  # touch symbol to appease linters
-    HAS_BS4 = True
-except Exception:  # pragma: no cover - dependency missing in CI
-    HAS_BS4 = False
-
-HAS_EPUB_DEPS = HAS_EBOOKLIB and HAS_BS4
+from ebooklib import epub
 
 from ttos.ingestion.epub_parser import parse_epub
 
 
-@unittest.skipUnless(HAS_EPUB_DEPS, "EbookLib and BeautifulSoup4 required")
 class TestEPUBParser(unittest.TestCase):
     def test_parse_epub_basic(self):
         with tempfile.TemporaryDirectory() as td:
@@ -62,4 +48,3 @@ class TestEPUBParser(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
-

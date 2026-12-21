@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
-import logging
 import hashlib
+import logging
 import re
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
 from .cleaners import basic_clean
 from .models import Chapter
@@ -18,6 +19,8 @@ DEFAULT_TARGET_WORDS_PER_CHUNK = 380
 DEFAULT_MIN_WORDS_PER_CHUNK = 220
 DEFAULT_MAX_WORDS_PER_CHUNK = 560
 DEFAULT_WORDS_PER_MINUTE = 160
+TARGET_WORDS_RANGE = (100, 6000)
+WPM_RANGE = (80, 300)
 
 _WHITESPACE_RE = re.compile(r"[\t\f\r]+")
 _SQUEEZE_SPACES_RE = re.compile(r" {2,}")
@@ -48,18 +51,22 @@ class ChunkingConfig:
         "۔",
     )
 
-    def with_overrides(self, **kwargs: Any) -> "ChunkingConfig":
+    def with_overrides(self, **kwargs: Any) -> ChunkingConfig:
         """Return a copy of the config with selective overrides."""
 
-        data = {
-            "target_words_per_chunk": self.target_words_per_chunk,
-            "min_words_per_chunk": self.min_words_per_chunk,
-            "max_words_per_chunk": self.max_words_per_chunk,
-            "words_per_minute": self.words_per_minute,
-            "sentence_terminators": self.sentence_terminators,
-        }
-        data.update(kwargs)
-        return ChunkingConfig(**data)
+        return replace(self, **kwargs)
+
+    def with_reading_preferences(self, target: int, wpm: int) -> ChunkingConfig:
+        """Use identical chunk bounds for interactive edits and saved preferences."""
+        minimum = max(100, int(target * 0.6))
+        maximum = max(minimum + 50, int(target * 1.5))
+        return replace(
+            self,
+            target_words_per_chunk=target,
+            words_per_minute=wpm,
+            min_words_per_chunk=minimum,
+            max_words_per_chunk=maximum,
+        )
 
 
 @dataclass
@@ -81,14 +88,14 @@ class ChapterAnalysis:
     chapter_index: int
     title: str
     raw_text: str
-    sentences: List[str] = field(default_factory=list)
-    sentence_word_counts: List[int] = field(default_factory=list)
+    sentences: list[str] = field(default_factory=list)
+    sentence_word_counts: list[int] = field(default_factory=list)
     total_words: int = 0
     suggested_chunk_count: int = 1
-    chunks: List[ChunkSuggestion] = field(default_factory=list)
+    chunks: list[ChunkSuggestion] = field(default_factory=list)
     average_words_per_chunk: float = 0.0
     estimated_total_seconds: float = 0.0
-    override_chunk_count: Optional[int] = None
+    override_chunk_count: int | None = None
 
     def effective_chunk_count(self) -> int:
         """Return the chunk count that should be used (override > suggested)."""
@@ -98,7 +105,7 @@ class ChapterAnalysis:
         return self.suggested_chunk_count or max(1, len(self.chunks)) or 1
 
 
-def _tokenize_words(text: str) -> List[str]:
+def _tokenize_words(text: str) -> list[str]:
     return [tok for tok in re.split(r"\s+", text.strip()) if tok]
 
 
@@ -116,9 +123,9 @@ def normalize_chapter_text(text: str) -> str:
     return normalized.strip()
 
 
-def _unique_preserved(seq: Sequence[str]) -> List[str]:
+def _unique_preserved(seq: Sequence[str]) -> list[str]:
     seen: set[str] = set()
-    out: List[str] = []
+    out: list[str] = []
     for item in seq:
         if item and item not in seen:
             seen.add(item)
@@ -126,13 +133,13 @@ def _unique_preserved(seq: Sequence[str]) -> List[str]:
     return out
 
 
-def _split_sentence_by_length(sentence: str, max_words: int) -> List[str]:
+def _split_sentence_by_length(sentence: str, max_words: int) -> list[str]:
     tokens = _tokenize_words(sentence)
     if not tokens:
         return []
     if max_words <= 0 or len(tokens) <= max_words:
         return [" ".join(tokens)]
-    chunks: List[str] = []
+    chunks: list[str] = []
     for i in range(0, len(tokens), max_words):
         segment_tokens = tokens[i : i + max_words]
         if segment_tokens:
@@ -140,7 +147,7 @@ def _split_sentence_by_length(sentence: str, max_words: int) -> List[str]:
     return chunks
 
 
-def split_sentences(text: str, config: ChunkingConfig | None = None) -> List[str]:
+def split_sentences(text: str, config: ChunkingConfig | None = None) -> list[str]:
     """Split text into sentences using configured terminators with fallbacks."""
 
     cfg = config or ChunkingConfig()
@@ -157,7 +164,7 @@ def split_sentences(text: str, config: ChunkingConfig | None = None) -> List[str
     # Sort longest first so multi-character terminators win
     terminators.sort(key=len, reverse=True)
 
-    sentences: List[str] = []
+    sentences: list[str] = []
     start = 0
     i = 0
     length = len(clean_text)
@@ -184,7 +191,7 @@ def split_sentences(text: str, config: ChunkingConfig | None = None) -> List[str
         if tail:
             sentences.append(tail)
 
-    expanded: List[str] = []
+    expanded: list[str] = []
     for sentence in sentences:
         expanded.extend(_split_sentence_by_length(sentence, cfg.max_words_per_chunk))
 
@@ -200,7 +207,7 @@ def split_sentences(text: str, config: ChunkingConfig | None = None) -> List[str
     return [s.strip() for s in expanded if s and s.strip()]
 
 
-def sentence_word_counts(sentences: Sequence[str]) -> List[int]:
+def sentence_word_counts(sentences: Sequence[str]) -> list[int]:
     return [len(_tokenize_words(s)) for s in sentences]
 
 
@@ -217,14 +224,14 @@ def generate_chunk_suggestions(
     sentences: Sequence[str],
     word_counts: Sequence[int],
     config: ChunkingConfig | None = None,
-) -> List[ChunkSuggestion]:
+) -> list[ChunkSuggestion]:
     cfg = config or ChunkingConfig()
     if not sentences or not word_counts:
         return []
     if len(sentences) != len(word_counts):
         raise ValueError("Sentence list and word counts must align")
 
-    chunks: List[ChunkSuggestion] = []
+    chunks: list[ChunkSuggestion] = []
     start_idx = 0
     current_words = 0
 
@@ -307,7 +314,7 @@ def analyze_chapter(
     chapter: Chapter,
     *,
     config: ChunkingConfig | None = None,
-    override_chunk_count: Optional[int] = None,
+    override_chunk_count: int | None = None,
 ) -> ChapterAnalysis:
     cfg = config or ChunkingConfig()
     normalized = normalize_chapter_text(chapter.text)
@@ -334,7 +341,9 @@ def analyze_chapter(
             float(total_words) / len(chunks) if chunks else float(total_words or 0)
         ),
         estimated_total_seconds=sum(chunk.estimated_seconds for chunk in chunks),
-        override_chunk_count=override_chunk_count if override_chunk_count and override_chunk_count > 0 else None,
+        override_chunk_count=override_chunk_count
+        if override_chunk_count and override_chunk_count > 0
+        else None,
     )
     return analysis
 
@@ -344,20 +353,22 @@ def analyze_book(
     *,
     config: ChunkingConfig | None = None,
     overrides: BookChunkingOverrides | None = None,
-) -> List[ChapterAnalysis]:
+) -> list[ChapterAnalysis]:
     cfg = config or ChunkingConfig()
     if overrides:
         overrides_target = overrides.target_words_per_chunk
         overrides_wpm = overrides.words_per_minute
         cfg = cfg.with_overrides(
             target_words_per_chunk=(
-                overrides_target if overrides_target and overrides_target > 0 else cfg.target_words_per_chunk
+                overrides_target
+                if overrides_target and overrides_target > 0
+                else cfg.target_words_per_chunk
             ),
             words_per_minute=(
                 overrides_wpm if overrides_wpm and overrides_wpm > 0 else cfg.words_per_minute
             ),
         )
-    analyses: List[ChapterAnalysis] = []
+    analyses: list[ChapterAnalysis] = []
     mapping = overrides.chapter_overrides if overrides else {}
     for chapter in chapters:
         override = mapping.get(chapter.index) if isinstance(mapping, Mapping) else None
@@ -365,7 +376,9 @@ def analyze_book(
             analyze_chapter(
                 chapter,
                 config=cfg,
-                override_chunk_count=override if isinstance(override, int) and override > 0 else None,
+                override_chunk_count=override
+                if isinstance(override, int) and override > 0
+                else None,
             )
         )
     return analyses
@@ -376,11 +389,11 @@ class BookChunkingOverrides:
     """User persisted overrides for a specific EPUB file."""
 
     file_hash: str
-    chapter_overrides: Dict[int, int] = field(default_factory=dict)
-    target_words_per_chunk: Optional[int] = None
-    words_per_minute: Optional[int] = None
+    chapter_overrides: dict[int, int] = field(default_factory=dict)
+    target_words_per_chunk: int | None = None
+    words_per_minute: int | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "file_hash": self.file_hash,
             "chapter_overrides": self.chapter_overrides,
@@ -389,29 +402,37 @@ class BookChunkingOverrides:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | None) -> "BookChunkingOverrides | None":
-        if not data:
+    def from_dict(cls, data: Mapping[str, Any] | None) -> BookChunkingOverrides | None:
+        if not isinstance(data, Mapping):
             return None
         file_hash = str(data.get("file_hash") or "").strip()
         if not file_hash:
             return None
         overrides = data.get("chapter_overrides") or {}
-        cleaned: Dict[int, int] = {}
+        if not isinstance(overrides, Mapping):
+            overrides = {}
+        cleaned: dict[int, int] = {}
         for key, value in overrides.items():
+            if type(value) not in (str, int):
+                continue
             try:
                 idx = int(key)
                 count = int(value)
             except (TypeError, ValueError):  # pragma: no cover - defensive
                 continue
-            if count > 0:
+            if idx >= 0 and count > 0:
                 cleaned[idx] = count
         target = data.get("target_words_per_chunk")
         wpm = data.get("words_per_minute")
         return cls(
             file_hash=file_hash,
             chapter_overrides=cleaned,
-            target_words_per_chunk=int(target) if isinstance(target, int) and target > 0 else None,
-            words_per_minute=int(wpm) if isinstance(wpm, int) and wpm > 0 else None,
+            target_words_per_chunk=target
+            if type(target) is int and TARGET_WORDS_RANGE[0] <= target <= TARGET_WORDS_RANGE[1]
+            else None,
+            words_per_minute=wpm
+            if type(wpm) is int and WPM_RANGE[0] <= wpm <= WPM_RANGE[1]
+            else None,
         )
 
 
@@ -432,7 +453,7 @@ def _segment_sentences_evenly(
     sentences: Sequence[str],
     word_counts: Sequence[int],
     desired_chunks: int,
-) -> List[tuple[int, int]]:
+) -> list[tuple[int, int]]:
     if desired_chunks <= 0 or not sentences:
         return []
     total_sentences = len(sentences)
@@ -443,7 +464,7 @@ def _segment_sentences_evenly(
     if total_words <= 0:
         total_words = total_sentences
     target_words = total_words / float(actual_chunks)
-    boundaries: List[tuple[int, int]] = []
+    boundaries: list[tuple[int, int]] = []
     start = 0
     accumulated = 0.0
     threshold = target_words
@@ -477,19 +498,21 @@ def _segment_sentences_evenly(
 def chunk_analysis_to_segments(
     analysis: ChapterAnalysis,
     config: ChunkingConfig,
-) -> List[ChunkedChapterSegment]:
+) -> list[ChunkedChapterSegment]:
     sanitized_text = (analysis.raw_text or "").strip()
     if not sanitized_text and not analysis.sentences:
         return []
     base_title = analysis.title or f"Chapter {analysis.chapter_index + 1}"
-    desired_chunks = analysis.override_chunk_count or (len(analysis.chunks) if analysis.chunks else 1)
+    desired_chunks = analysis.override_chunk_count or (
+        len(analysis.chunks) if analysis.chunks else 1
+    )
     desired_chunks = max(desired_chunks or 1, 1)
     sentences = analysis.sentences or []
     word_counts = analysis.sentence_word_counts or []
 
     if sentences:
         if analysis.override_chunk_count is None and analysis.chunks:
-            segments: List[ChunkedChapterSegment] = []
+            segments: list[ChunkedChapterSegment] = []
             total_chunks = max(len(analysis.chunks), 1)
             for idx, chunk in enumerate(analysis.chunks, start=1):
                 start = max(0, chunk.start_sentence)
@@ -500,11 +523,17 @@ def chunk_analysis_to_segments(
                 text = " ".join(segment_sentences).strip() or sanitized_text
                 if not text:
                     continue
-                segment_word_count = sum(word_counts[start : end + 1]) if word_counts else chunk.word_count
+                segment_word_count = (
+                    sum(word_counts[start : end + 1]) if word_counts else chunk.word_count
+                )
                 if segment_word_count <= 0:
                     segment_word_count = chunk.word_count or len(text.split())
                 est_seconds = estimate_audio_seconds(segment_word_count, config.words_per_minute)
-                title = base_title if total_chunks == 1 else f"{base_title} – chunk {idx}/{total_chunks}"
+                title = (
+                    base_title
+                    if total_chunks == 1
+                    else f"{base_title} – chunk {idx}/{total_chunks}"
+                )
                 segments.append(
                     ChunkedChapterSegment(
                         chapter_index=analysis.chapter_index,
@@ -529,9 +558,15 @@ def chunk_analysis_to_segments(
             text = " ".join(segment_sentences).strip() or sanitized_text
             if not text:
                 continue
-            segment_word_count = sum(word_counts[start : end + 1]) if word_counts else len(text.split())
+            segment_word_count = (
+                sum(word_counts[start : end + 1]) if word_counts else len(text.split())
+            )
             est_seconds = estimate_audio_seconds(segment_word_count, config.words_per_minute)
-            title = base_title if total_segments <= 1 else f"{base_title} – chunk {idx}/{total_segments}"
+            title = (
+                base_title
+                if total_segments <= 1
+                else f"{base_title} – chunk {idx}/{total_segments}"
+            )
             segments.append(
                 ChunkedChapterSegment(
                     chapter_index=analysis.chapter_index,
@@ -566,8 +601,8 @@ def chunk_analysis_to_segments(
 def build_chunk_segments(
     analyses: Sequence[ChapterAnalysis],
     config: ChunkingConfig,
-) -> List[ChunkedChapterSegment]:
-    segments: List[ChunkedChapterSegment] = []
+) -> list[ChunkedChapterSegment]:
+    segments: list[ChunkedChapterSegment] = []
     for analysis in analyses:
         segments.extend(chunk_analysis_to_segments(analysis, config))
     return segments
@@ -585,6 +620,7 @@ def compute_file_hash(path: Path | str) -> str:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
                 h.update(chunk)
     except OSError:
+        logger.exception("Could not read %s to identify saved EPUB preferences", path)
         return ""
     return h.hexdigest()
 
@@ -592,13 +628,13 @@ def compute_file_hash(path: Path | str) -> str:
 def extract_overrides(
     settings: MutableMapping[str, Any],
     file_hash: str,
-) -> Optional[BookChunkingOverrides]:
+) -> BookChunkingOverrides | None:
     """Pull stored overrides for a file hash from the app settings structure."""
 
     if not file_hash:
         return None
     root = settings.get("epub_chunking") or {}
-    raw = root.get(file_hash)
+    raw = root.get(file_hash) if isinstance(root, Mapping) else None
     return BookChunkingOverrides.from_dict(raw)
 
 
@@ -657,4 +693,3 @@ __all__ = [
     "clear_overrides",
     "estimate_audio_seconds",
 ]
-

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional, Iterable, Tuple
 import random
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .pdf_parser import PdfDocument
 
 
 @dataclass
@@ -20,24 +23,22 @@ def _normalize_line(s: str) -> str:
     s = (s or "").strip().lower()
     # Remove common page number patterns
     import re
+
     s = re.sub(r"\bpage\s+\d+(\s+of\s+\d+)?\b", "", s)
     s = re.sub(r"^\d{1,4}$", "", s)
     s = " ".join(s.split())
     return s
 
 
-def detect_header_footer_bands(doc, sample_pages: int = 12, max_pct: float = 0.15) -> Optional[AutoBands]:
+def detect_header_footer_bands(
+    doc: PdfDocument, sample_pages: int = 12, max_pct: float = 0.15
+) -> AutoBands | None:
     """
-    Inspect up to `sample_pages` pages using PyMuPDF `get_text('blocks')` to find stable
+    Inspect up to `sample_pages` page layouts to find stable
     header and footer bands. Pages are selected randomly (unique indices); if the document
     has fewer pages than `sample_pages`, all pages are used. Returns normalized top/bottom
     percentages or None if low confidence.
     """
-    try:
-        import fitz  # type: ignore
-    except Exception:
-        return None
-
     n = len(doc)
     if n <= 0:
         return None
@@ -54,76 +55,71 @@ def detect_header_footer_bands(doc, sample_pages: int = 12, max_pct: float = 0.1
     bot_edges = []
     left_edges = []
     right_edges = []
-    line_freq_top = {}
-    line_freq_bot = {}
-    line_freq_left = {}
-    line_freq_right = {}
+    line_freq_top: dict[str, int] = {}
+    line_freq_bot: dict[str, int] = {}
+    line_freq_left: dict[str, int] = {}
+    line_freq_right: dict[str, int] = {}
     sampled = 0
     for p in pages:
-        try:
-            page = doc[p]
-            rect = page.rect
-            H = float(rect.height)
-            if H <= 0:
-                continue
-            blocks = page.get_text("blocks") or []
-            if not blocks:
-                continue
-            # Sort blocks by y0 for vertical, and by x0 for horizontal
-            blocks_by_y = sorted(blocks, key=lambda b: b[1])
-            blocks_by_x = sorted(blocks, key=lambda b: b[0])
-            # Find top-most and bottom-most text blocks (with some text)
-            top_block = None
-            bottom_block = None
-            for b in blocks_by_y:
-                if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
-                    top_block = b
-                    break
-            for b in reversed(blocks_by_y):
-                if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
-                    bottom_block = b
-                    break
-            if not top_block or not bottom_block:
-                continue
-            _, y0_t, _, y1_t, text_top = top_block[:5]
-            _, y0_b, _, y1_b, text_bot = bottom_block[:5]
-            # y of edges
-            top_edges.append(float(y1_t) / H)  # lower edge of top block
-            bot_edges.append(1.0 - float(y0_b) / H)  # distance from bottom to upper edge of bottom block
-
-            # Track repeated normalized strings (short ones)
-            nt = _normalize_line(text_top)
-            nb = _normalize_line(text_bot)
-            if 0 < len(nt) <= 80:
-                line_freq_top[nt] = line_freq_top.get(nt, 0) + 1
-            if 0 < len(nb) <= 80:
-                line_freq_bot[nb] = line_freq_bot.get(nb, 0) + 1
-
-            # Horizontal: find left-most and right-most blocks with text
-            left_block = None
-            right_block = None
-            for b in blocks_by_x:
-                if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
-                    left_block = b
-                    break
-            for b in reversed(blocks_by_x):
-                if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
-                    right_block = b
-                    break
-            if left_block and right_block:
-                x0_l, _, x1_l, _, text_left = left_block[:5]
-                x0_r, _, x1_r, _, text_right = right_block[:5]
-                left_edges.append(float(x1_l) / float(page.rect.width))
-                right_edges.append(1.0 - float(x0_r) / float(page.rect.width))
-                nl = _normalize_line(text_left)
-                nr = _normalize_line(text_right)
-                if 0 < len(nl) <= 80:
-                    line_freq_left[nl] = line_freq_left.get(nl, 0) + 1
-                if 0 < len(nr) <= 80:
-                    line_freq_right[nr] = line_freq_right.get(nr, 0) + 1
-            sampled += 1
-        except Exception:
+        rect, blocks = doc.layout(p)
+        H = float(rect.height)
+        if H <= 0 or rect.width <= 0 or not blocks:
             continue
+        # Sort blocks by y0 for vertical, and by x0 for horizontal
+        blocks_by_y = sorted(blocks, key=lambda b: b[1])
+        blocks_by_x = sorted(blocks, key=lambda b: b[0])
+        # Find top-most and bottom-most text blocks (with some text)
+        top_block = None
+        bottom_block = None
+        for b in blocks_by_y:
+            if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
+                top_block = b
+                break
+        for b in reversed(blocks_by_y):
+            if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
+                bottom_block = b
+                break
+        if not top_block or not bottom_block:
+            continue
+        _, y0_t, _, y1_t, text_top = top_block[:5]
+        _, y0_b, _, y1_b, text_bot = bottom_block[:5]
+        # y of edges
+        top_edges.append(float(y1_t) / H)  # lower edge of top block
+        bot_edges.append(
+            1.0 - float(y0_b) / H
+        )  # distance from bottom to upper edge of bottom block
+
+        # Track repeated normalized strings (short ones)
+        nt = _normalize_line(text_top)
+        nb = _normalize_line(text_bot)
+        if 0 < len(nt) <= 80:
+            line_freq_top[nt] = line_freq_top.get(nt, 0) + 1
+        if 0 < len(nb) <= 80:
+            line_freq_bot[nb] = line_freq_bot.get(nb, 0) + 1
+
+        # Horizontal: find left-most and right-most blocks with text
+        left_block = None
+        right_block = None
+        for b in blocks_by_x:
+            if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
+                left_block = b
+                break
+        for b in reversed(blocks_by_x):
+            if len(b) >= 5 and isinstance(b[4], str) and b[4].strip():
+                right_block = b
+                break
+        if left_block and right_block:
+            x0_l, _, x1_l, _, text_left = left_block[:5]
+            x0_r, _, x1_r, _, text_right = right_block[:5]
+            left_edges.append(float(x1_l) / float(rect.width))
+            right_edges.append(1.0 - float(x0_r) / float(rect.width))
+            nl = _normalize_line(text_left)
+            nr = _normalize_line(text_right)
+            if 0 < len(nl) <= 80:
+                line_freq_left[nl] = line_freq_left.get(nl, 0) + 1
+            if 0 < len(nr) <= 80:
+                line_freq_right[nr] = line_freq_right.get(nr, 0) + 1
+        sampled += 1
 
     if sampled < 3:
         return None
@@ -147,16 +143,12 @@ def detect_header_footer_bands(doc, sample_pages: int = 12, max_pct: float = 0.1
     rep_lr = max([c for s, c in line_freq_left.items() if s], default=0)
     rep_rr = max([c for s, c in line_freq_right.items() if s], default=0)
     rep_pages = max(rep_top, rep_bot, rep_lr, rep_rr)
-    conf_geom = 0.0
-    try:
-        # Confidence heuristic combining presence of edges and repetition
-        presence_v = (1.0 if top_pct > 0.0 else 0.0) + (1.0 if bot_pct > 0.0 else 0.0)
-        presence_h = (1.0 if left_pct > 0.0 else 0.0) + (1.0 if right_pct > 0.0 else 0.0)
-        presence = 0.5 * (0.5 * min(1.0, presence_v) + 0.5 * min(1.0, presence_h))
-        repetition = min(1.0, rep_pages / max(1, sampled))
-        conf_geom = max(0.0, min(1.0, 0.5 * presence + 0.5 * repetition))
-    except Exception:
-        pass
+    # Confidence heuristic combining presence of edges and repetition
+    presence_v = (1.0 if top_pct > 0.0 else 0.0) + (1.0 if bot_pct > 0.0 else 0.0)
+    presence_h = (1.0 if left_pct > 0.0 else 0.0) + (1.0 if right_pct > 0.0 else 0.0)
+    presence = 0.5 * (0.5 * min(1.0, presence_v) + 0.5 * min(1.0, presence_h))
+    repetition = min(1.0, rep_pages / max(1, sampled))
+    conf_geom = max(0.0, min(1.0, 0.5 * presence + 0.5 * repetition))
 
     if conf_geom < 0.5:
         return None
@@ -187,4 +179,3 @@ def detect_header_footer_bands(doc, sample_pages: int = 12, max_pct: float = 0.1
         repeated_samples=rep_pages,
         total_samples=sampled,
     )
-

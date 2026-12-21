@@ -1,68 +1,113 @@
-from typing import List, Optional
-from .models import Chapter
+"""The PyMuPDF boundary shared by ingestion, preview and export."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
 from .cleaners import basic_clean
 from .header_footer import detect_header_footer_bands
+from .models import Chapter
+
+Margins = tuple[float, float, float, float]
+DEFAULT_MARGINS: Margins = (0.06, 0.06, 0.0, 0.0)
 
 
-def parse_pdf(path: str, prefer: str = "pymupdf", page_limit: Optional[int] = None, auto_header_footer: bool = False) -> List[Chapter]:
-    if prefer != "pymupdf":
-        raise ValueError("Only 'pymupdf' is supported in stage 01")
+@dataclass
+class Crop:
+    margins: Margins = DEFAULT_MARGINS
+    per_page: dict[int, Margins] = field(default_factory=dict)
 
-    try:
-        import fitz  # type: ignore  # PyMuPDF
-    except Exception as e:
-        raise ImportError("PyMuPDF (fitz) is required for PDF parsing in stage 01") from e
+    def for_page(self, index: int) -> Margins:
+        return self.per_page.get(index, self.margins)
 
-    doc = fitz.open(path)
-    texts = []
-    total_pages = len(doc)
-    end = min(total_pages, page_limit) if page_limit else total_pages
-    bands = None
-    if auto_header_footer:
+
+class PdfDocument:
+    """Owns an open file. Page indices (including crop keys) are zero-based."""
+
+    def __init__(self, path: Path | str) -> None:
         try:
-            bands = detect_header_footer_bands(doc, sample_pages=min(12, end), max_pct=0.15)
-        except Exception:
-            bands = None
-    for pno in range(end):
-        page = doc[pno]
-        if not bands:
-            txt = page.get_text("text")
-        else:
-            # Filter blocks within bands (top/bottom and optionally left/right)
-            rect = page.rect
-            H = float(rect.height)
-            W = float(rect.width)
-            try:
-                blocks = page.get_text("blocks") or []
-            except Exception:
-                blocks = []
-            if not blocks or H <= 0:
-                txt = page.get_text("text")
-            else:
-                y_top = float(rect.y0) + H * float(bands.top_pct)
-                y_bottom = float(rect.y1) - H * float(bands.bottom_pct)
-                left_pct = float(getattr(bands, 'left_pct', 0.0) or 0.0)
-                right_pct = float(getattr(bands, 'right_pct', 0.0) or 0.0)
-                x_left = float(rect.x0) + W * left_pct
-                x_right = float(rect.x1) - W * right_pct
-                kept = []
-                for b in blocks:
-                    if not isinstance(b, (list, tuple)) or len(b) < 5:
-                        continue
-                    x0, y0, x1, y1, content = b[:5]
-                    if (
-                        isinstance(content, str) and content.strip()
-                        and y0 >= y_top and y1 <= y_bottom
-                        and x0 >= x_left and x1 <= x_right
-                    ):
-                        kept.append(content.strip())
-                txt = "\n".join(kept)
-        texts.append(txt)
+            import pymupdf
+        except ImportError as exc:
+            raise ImportError("PDF support requires PyMuPDF") from exc
+        self.path = Path(path)
+        self._doc = pymupdf.open(str(path))
+        if self._doc.needs_pass or not self._doc.is_pdf or not len(self._doc):
+            self.close()
+            raise ValueError("Expected a readable, unencrypted PDF with at least one page")
+        self.crop = Crop()
 
-    raw = "\n\n".join(texts)
-    cleaned = basic_clean(raw)
+    def __len__(self) -> int:
+        return len(self._doc)
 
-    title = doc.metadata.get("title") or path.split("/")[-1].split("\\")[-1]
-    chapter = Chapter(title=title or "Document", text=cleaned, index=0, source_range=(0, end - 1))
-    return [chapter]
+    def __enter__(self) -> PdfDocument:
+        return self
 
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if not self._doc.is_closed:
+            self._doc.close()
+
+    @property
+    def title(self) -> str:
+        return self._doc.metadata.get("title") or self.path.name
+
+    def detect_margins(self, limit: int = 12) -> Margins | None:
+        bands = detect_header_footer_bands(self, sample_pages=min(12, limit))
+        if bands:
+            return bands.top_pct, bands.bottom_pct, bands.left_pct, bands.right_pct
+        return None
+
+    def render(self, index: int, dpi: int = 150):
+        return self._doc[index].get_pixmap(dpi=dpi, alpha=False)
+
+    def layout(self, index: int):
+        """Return page geometry and text blocks for cropping and margin detection."""
+        page = self._doc[index]
+        return page.rect, page.get_text("blocks") or []
+
+    def text(self, index: int, *, cropped: bool = True) -> str:
+        full = self._doc[index].get_text("text") or ""
+        if not cropped:
+            return full
+        top, bottom, left, right = self.crop.for_page(index)
+        if not any((top, bottom, left, right)):
+            return full
+        rect, blocks = self.layout(index)
+        if not rect.width or not rect.height:
+            return full
+        x_min = rect.x0 + left * rect.width
+        x_max = rect.x1 - right * rect.width
+        y_min = rect.y0 + top * rect.height
+        y_max = rect.y1 - bottom * rect.height
+        centered, overlapping = [], []
+        for x0, y0, x1, y1, content, *_ in blocks:
+            if not isinstance(content, str) or not content.strip():
+                continue
+            if x_min <= (x0 + x1) / 2 <= x_max and y_min <= (y0 + y1) / 2 <= y_max:
+                centered.append(content.strip())
+            elif x0 < x_max and x1 > x_min and y0 < y_max and y1 > y_min:
+                overlapping.append(content.strip())
+        # Retain the reader's over-crop safeguard for sparse pages.
+        kept = "\n".join(centered or overlapping)
+        return full if len(kept) < max(40, len(full) // 10) else kept
+
+
+def parse_pdf(
+    path: str,
+    prefer: str = "pymupdf",
+    page_limit: int | None = None,
+    auto_header_footer: bool = False,
+) -> list[Chapter]:
+    """Return the selected page span as one chapter with a zero-based page range."""
+    if prefer != "pymupdf":
+        raise ValueError("Only 'pymupdf' is supported")
+    with PdfDocument(path) as doc:
+        end = min(len(doc), page_limit) if page_limit else len(doc)
+        margins = doc.detect_margins(end) if auto_header_footer else None
+        if margins:
+            doc.crop.margins = margins
+        text = basic_clean("\n\n".join(doc.text(i, cropped=bool(margins)) for i in range(end)))
+        return [Chapter(title=doc.title, text=text, index=0, source_range=(0, end - 1))]
